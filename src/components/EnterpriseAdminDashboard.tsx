@@ -58,6 +58,16 @@ import { buildAuthHeaders, realtimeSync, setAdminToken } from '../utils/realtime
 import { apiUrl } from '../utils/apiConfig';
 import { updateFirestoreGameState, addFirestoreDrawResult } from '../lib/firebase';
 import { sound } from '../utils/sound';
+import {
+  type AdminWinLossFilterMode,
+  buildDateKey,
+  computeAdminFilteredWinLossReport,
+  filterRegisteredPlayers,
+  getAvailableReportYears,
+  getCambodiaDateKey,
+  getDaysInMonth,
+  parseDateKey,
+} from '../utils/adminWinLossFilter';
 
 export type AdminNavTab =
   | 'dashboard'
@@ -216,7 +226,10 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
 
   // Owner-Only Win/Loss Ledger State (Single Source of Truth matching Lottery #12 Win/Loss & Summary Page)
   const isOwner = admin.role === 'super_admin' || admin.permissions.includes('all');
-  const [ownerReportPeriod, setOwnerReportPeriod] = useState<'all' | 'today' | '7d'>('all');
+  const [ownerFilterMode, setOwnerFilterMode] = useState<AdminWinLossFilterMode>('today');
+  const [ownerSelectedDateKey, setOwnerSelectedDateKey] = useState<string>(() => getCambodiaDateKey());
+  const [ownerPlayerQuery, setOwnerPlayerQuery] = useState<string>('');
+  const [ownerSelectedPlayerId, setOwnerSelectedPlayerId] = useState<string>('all');
   const [ownerWinLoss, setOwnerWinLoss] = useState<OwnerLottery12Report | null>(null);
 
   // Live Cambodia Time (Asia/Phnom_Penh) Clock for Admin Dashboard
@@ -343,7 +356,7 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
   const fetchOwnerWinLossData = useCallback(async () => {
     if (!isOwner) return;
     try {
-      const qs = new URLSearchParams({ period: ownerReportPeriod });
+      const qs = new URLSearchParams({ period: 'all' });
       const res = await fetch(apiUrl(`/api/admin/owner-win-loss?${qs.toString()}`), {
         headers: buildAuthHeaders(true),
         credentials: 'include',
@@ -355,7 +368,7 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
     } catch {
       // ignore
     }
-  }, [isOwner, ownerReportPeriod]);
+  }, [isOwner]);
 
   useEffect(() => {
     fetchExposureData();
@@ -902,17 +915,151 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
     }
   };
 
-  // Export CSV Report
+  // Cambodia today key derived from live 1s Cambodia clock so midnight 00:00 rolls over automatically
+  const cambodiaTodayKey = useMemo(() => {
+    const candidate = cambodiaClock.slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(candidate) ? candidate : getCambodiaDateKey();
+  }, [cambodiaClock]);
+
+  const filteredOwnerPlayers = useMemo(() => {
+    const matched = filterRegisteredPlayers(players, ownerPlayerQuery);
+    if (
+      ownerSelectedPlayerId !== 'all' &&
+      !matched.some((p) => p.id === ownerSelectedPlayerId)
+    ) {
+      const selected = players.find((p) => p.id === ownerSelectedPlayerId);
+      return selected ? [selected, ...matched] : matched;
+    }
+    return matched;
+  }, [players, ownerPlayerQuery, ownerSelectedPlayerId]);
+
+  const availableReportYears = useMemo(
+    () => getAvailableReportYears(cambodiaTodayKey, recentBets, history),
+    [cambodiaTodayKey, recentBets, history]
+  );
+
+  const parsedSelectedOwnerDate = useMemo(
+    () => parseDateKey(ownerSelectedDateKey),
+    [ownerSelectedDateKey]
+  );
+
+  const ownerDaysInSelectedMonth = useMemo(
+    () => getDaysInMonth(parsedSelectedOwnerDate.year, parsedSelectedOwnerDate.month),
+    [parsedSelectedOwnerDate.year, parsedSelectedOwnerDate.month]
+  );
+
+  const filteredOwnerWinLoss = useMemo(
+    () =>
+      computeAdminFilteredWinLossReport({
+        recentBets,
+        players,
+        history,
+        serverReport: ownerWinLoss,
+        filterMode: ownerFilterMode,
+        todayKey: cambodiaTodayKey,
+        selectedDateKey: ownerSelectedDateKey,
+        playerId: ownerSelectedPlayerId,
+      }),
+    [
+      recentBets,
+      players,
+      history,
+      ownerWinLoss,
+      ownerFilterMode,
+      cambodiaTodayKey,
+      ownerSelectedDateKey,
+      ownerSelectedPlayerId,
+    ]
+  );
+
+  // Export CSV Report (respects active Owner Win/Loss filters)
   const handleExportCsv = () => {
-    const headers = ['RoundID,Time,WinningNumber,Animal,Color,Size,Parity'];
-    const rows = history.map(
-      (h) => `${h.roundId},${h.time},${h.number},${h.animal},${h.color},${h.size},${h.parity}`
-    );
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers, ...rows].join('\n');
+    const escapeCsv = (val: string | number | undefined | null) => {
+      const s = String(val ?? '');
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+
+    let lines: string[] = [];
+    if (isOwner) {
+      const selectedPlayerObj =
+        ownerSelectedPlayerId === 'all'
+          ? null
+          : players.find((p) => p.id === ownerSelectedPlayerId);
+      const playerLabel = selectedPlayerObj
+        ? `${selectedPlayerObj.username} (${selectedPlayerObj.id})`
+        : 'All Players';
+      const rangeLabel =
+        filteredOwnerWinLoss.startKey && filteredOwnerWinLoss.endKey
+          ? filteredOwnerWinLoss.startKey === filteredOwnerWinLoss.endKey
+            ? filteredOwnerWinLoss.startKey
+            : `${filteredOwnerWinLoss.startKey} to ${filteredOwnerWinLoss.endKey}`
+          : 'All Time';
+
+      lines = [
+        'Section,FilterMode,DateRange,Player,ValidBets,ValidStakes,TotalPayouts,OwnerProfit,OwnerLoss,OwnerNetPL,SettledRounds,VoidedCount',
+        [
+          'SUMMARY',
+          ownerFilterMode,
+          rangeLabel,
+          playerLabel,
+          filteredOwnerWinLoss.totalValidBets,
+          filteredOwnerWinLoss.totalValidStakes,
+          filteredOwnerWinLoss.totalPayouts,
+          filteredOwnerWinLoss.totalOwnerProfit,
+          filteredOwnerWinLoss.totalOwnerLoss,
+          filteredOwnerWinLoss.netOwnerProfitLoss,
+          filteredOwnerWinLoss.totalSettledRounds,
+          filteredOwnerWinLoss.refundedCount,
+        ]
+          .map(escapeCsv)
+          .join(','),
+        '',
+        'RoundID,DateTime_ICT,ResultNumber,Animal,ValidBets,Stakes,Payouts,OwnerNetPL',
+        ...filteredOwnerWinLoss.byRound.map((r) =>
+          [
+            r.roundId,
+            r.dateTime,
+            r.resultNumber ?? '',
+            r.animal ?? '',
+            r.validBetsCount,
+            r.settledStakes,
+            r.actualPayouts,
+            r.netPlatformWinLoss,
+          ]
+            .map(escapeCsv)
+            .join(',')
+        ),
+        '',
+        'PlayerID,Username,ValidBets,Stakes,Payouts,OwnerNetPL',
+        ...filteredOwnerWinLoss.byPlayer.map((p) =>
+          [
+            p.playerId,
+            p.username,
+            p.validBetsCount,
+            p.settledStakes,
+            p.actualPayouts,
+            p.netPlatformWinLoss,
+          ]
+            .map(escapeCsv)
+            .join(',')
+        ),
+      ];
+    } else {
+      lines = [
+        'RoundID,Time,WinningNumber,Animal,Color,Size,Parity',
+        ...history.map((h) =>
+          [h.roundId, h.time, h.number, h.animal, h.color, h.size, h.parity]
+            .map(escapeCsv)
+            .join(',')
+        ),
+      ];
+    }
+
+    const csvContent = 'data:text/csv;charset=utf-8,' + lines.join('\n');
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `lottery12kh_report_${Date.now()}.csv`);
+    link.setAttribute('download', `lottery12kh_report_${cambodiaTodayKey}_${Date.now()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -3007,17 +3154,161 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                       <p className="text-xs text-purple-200/80">
                         ការគណនាប្រាក់ចំណេញ/ខាតពិតប្រាកដសម្រាប់ម្ចាស់ប្រព័ន្ធ (Total Settled Stakes Retained − Actual Winning Payouts Paid)
                       </p>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-purple-300/90 font-mono">
+                        <span>Asia/Phnom_Penh: {cambodiaTodayKey}</span>
+                        <span>•</span>
+                        <span data-testid="owner-active-range">
+                          {filteredOwnerWinLoss.startKey && filteredOwnerWinLoss.endKey
+                            ? filteredOwnerWinLoss.startKey === filteredOwnerWinLoss.endKey
+                              ? `Date: ${filteredOwnerWinLoss.startKey}`
+                              : `Range: ${filteredOwnerWinLoss.startKey} → ${filteredOwnerWinLoss.endKey}`
+                            : 'Range: All Time'}
+                        </span>
+                        {ownerSelectedPlayerId !== 'all' && (
+                          <>
+                            <span>•</span>
+                            <span className="text-amber-300 font-bold" data-testid="owner-active-player">
+                              Player:{' '}
+                              {players.find((p) => p.id === ownerSelectedPlayerId)?.username ||
+                                ownerSelectedPlayerId}
+                            </span>
+                          </>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/* Player Search + Select */}
+                      <div className="flex items-center gap-1.5 bg-[#1c1545] border border-purple-400/30 rounded-xl px-2.5 py-1">
+                        <Search className="w-3.5 h-3.5 text-purple-300 shrink-0" />
+                        <input
+                          type="text"
+                          value={ownerPlayerQuery}
+                          onChange={(e) => setOwnerPlayerQuery(e.target.value)}
+                          placeholder="Search username / ID..."
+                          data-testid="owner-player-search"
+                          className="w-32 sm:w-36 bg-transparent text-xs text-white placeholder:text-purple-300/50 focus:outline-none"
+                        />
+                        {ownerPlayerQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setOwnerPlayerQuery('')}
+                            title="Clear search"
+                            className="text-purple-300 hover:text-white cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+
                       <select
-                        value={ownerReportPeriod}
-                        onChange={(e) => setOwnerReportPeriod(e.target.value as 'all' | 'today' | '7d')}
+                        value={ownerSelectedPlayerId}
+                        onChange={(e) => setOwnerSelectedPlayerId(e.target.value)}
+                        data-testid="owner-player-select"
+                        aria-label="Filter by player"
+                        className="bg-[#1c1545] border border-purple-400/30 rounded-xl px-2.5 py-1.5 text-xs text-white max-w-[190px]"
+                      >
+                        <option value="all">អ្នកលេងទាំងអស់ (All Players)</option>
+                        {filteredOwnerPlayers.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.username} ({p.id})
+                          </option>
+                        ))}
+                      </select>
+
+                      {/* Year / Month / Day Dropdowns (Cambodia Time) */}
+                      <div className="flex items-center gap-1 bg-[#1c1545] border border-purple-400/30 rounded-xl px-2 py-1">
+                        <Calendar className="w-3.5 h-3.5 text-amber-300 shrink-0 mr-0.5" />
+                        <select
+                          value={parsedSelectedOwnerDate.year}
+                          onChange={(e) => {
+                            const nextYear = parseInt(e.target.value, 10);
+                            setOwnerSelectedDateKey(
+                              buildDateKey(
+                                nextYear,
+                                parsedSelectedOwnerDate.month,
+                                parsedSelectedOwnerDate.day
+                              )
+                            );
+                            setOwnerFilterMode('custom');
+                          }}
+                          data-testid="owner-filter-year"
+                          aria-label="Report Year"
+                          className="bg-[#140f33] text-xs text-white rounded px-1.5 py-0.5 border border-purple-400/20"
+                        >
+                          {availableReportYears.map((yr) => (
+                            <option key={yr} value={yr}>
+                              {yr}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={parsedSelectedOwnerDate.month}
+                          onChange={(e) => {
+                            const nextMonth = parseInt(e.target.value, 10);
+                            setOwnerSelectedDateKey(
+                              buildDateKey(
+                                parsedSelectedOwnerDate.year,
+                                nextMonth,
+                                parsedSelectedOwnerDate.day
+                              )
+                            );
+                            setOwnerFilterMode('custom');
+                          }}
+                          data-testid="owner-filter-month"
+                          aria-label="Report Month"
+                          className="bg-[#140f33] text-xs text-white rounded px-1.5 py-0.5 border border-purple-400/20"
+                        >
+                          {Array.from({ length: 12 }, (_, idx) => idx + 1).map((m) => (
+                            <option key={m} value={m}>
+                              {String(m).padStart(2, '0')}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={Math.min(parsedSelectedOwnerDate.day, ownerDaysInSelectedMonth)}
+                          onChange={(e) => {
+                            const nextDay = parseInt(e.target.value, 10);
+                            setOwnerSelectedDateKey(
+                              buildDateKey(
+                                parsedSelectedOwnerDate.year,
+                                parsedSelectedOwnerDate.month,
+                                nextDay
+                              )
+                            );
+                            setOwnerFilterMode('custom');
+                          }}
+                          data-testid="owner-filter-day"
+                          aria-label="Report Day"
+                          className="bg-[#140f33] text-xs text-white rounded px-1.5 py-0.5 border border-purple-400/20"
+                        >
+                          {Array.from({ length: ownerDaysInSelectedMonth }, (_, idx) => idx + 1).map(
+                            (d) => (
+                              <option key={d} value={d}>
+                                {String(d).padStart(2, '0')}
+                              </option>
+                            )
+                          )}
+                        </select>
+                      </div>
+
+                      {/* Quick Date Filters */}
+                      <select
+                        value={ownerFilterMode}
+                        onChange={(e) =>
+                          setOwnerFilterMode(e.target.value as AdminWinLossFilterMode)
+                        }
+                        data-testid="owner-filter-mode"
+                        aria-label="Quick Date Filter"
                         className="bg-[#1c1545] border border-purple-400/30 rounded-xl px-3 py-1.5 text-xs text-white"
                       >
-                        <option value="all">គ្រប់ពេលទាំងអស់ (All Time)</option>
                         <option value="today">ថ្ងៃនេះ (Today)</option>
+                        <option value="yesterday">ម្សិលមិញ (Yesterday)</option>
                         <option value="7d">៧ ថ្ងៃចុងក្រោយ (Last 7 Days)</option>
+                        <option value="1m">១ ខែចុងក្រោយ (Last 1 Month)</option>
+                        <option value="all">គ្រប់ពេលទាំងអស់ (All Time)</option>
+                        <option value="custom">កាលបរិច្ឆេទជ្រើសរើស (Selected Date)</option>
                       </select>
+
                       <button
                         type="button"
                         onClick={fetchOwnerWinLossData}
@@ -3034,32 +3325,32 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                       <div className="grid grid-cols-2 lg:grid-cols-6 gap-3.5">
                         <div className="rounded-xl bg-[#1c1545] border border-blue-500/25 p-3.5">
                           <div className="text-[11px] text-slate-300">Valid Stakes (ភ្នាល់សុពលភាព)</div>
-                          <div className="text-lg font-black text-blue-300 font-mono mt-1">
-                            {ownerWinLoss.summary.totalValidStakes.toLocaleString()}៛
+                          <div data-testid="owner-valid-stakes" className="text-lg font-black text-blue-300 font-mono mt-1">
+                            {filteredOwnerWinLoss.totalValidStakes.toLocaleString()}៛
                           </div>
                         </div>
                         <div className="rounded-xl bg-[#1c1545] border border-amber-500/25 p-3.5">
                           <div className="text-[11px] text-slate-300">Total Payouts (ប្រាក់ទូទាត់)</div>
-                          <div className="text-lg font-black text-amber-300 font-mono mt-1">
-                            {ownerWinLoss.summary.totalPayouts.toLocaleString()}៛
+                          <div data-testid="owner-total-payouts" className="text-lg font-black text-amber-300 font-mono mt-1">
+                            {filteredOwnerWinLoss.totalPayouts.toLocaleString()}៛
                           </div>
                         </div>
                         <div className="rounded-xl bg-[#1c1545] border border-emerald-500/30 p-3.5">
                           <div className="text-[11px] text-emerald-200">Owner Profit (ចំណេញម្ចាស់)</div>
-                          <div className="text-lg font-black text-emerald-400 font-mono mt-1">
-                            {ownerWinLoss.summary.totalOwnerProfit.toLocaleString()}៛
+                          <div data-testid="owner-profit" className="text-lg font-black text-emerald-400 font-mono mt-1">
+                            {filteredOwnerWinLoss.totalOwnerProfit.toLocaleString()}៛
                           </div>
                         </div>
                         <div className="rounded-xl bg-[#1c1545] border border-rose-500/30 p-3.5">
                           <div className="text-[11px] text-rose-200">Owner Loss (ខាតម្ចាស់)</div>
-                          <div className="text-lg font-black text-rose-400 font-mono mt-1">
-                            {ownerWinLoss.summary.totalOwnerLoss.toLocaleString()}៛
+                          <div data-testid="owner-loss" className="text-lg font-black text-rose-400 font-mono mt-1">
+                            {filteredOwnerWinLoss.totalOwnerLoss.toLocaleString()}៛
                           </div>
                         </div>
                         <div className="rounded-xl bg-[#1c1545] border border-slate-500/25 p-3.5">
                           <div className="text-[11px] text-slate-300">Settled Rounds / Voided</div>
-                          <div className="text-lg font-black text-slate-200 font-mono mt-1">
-                            {ownerWinLoss.summary.totalSettledRounds} ({ownerWinLoss.summary.refundedCount} void)
+                          <div data-testid="owner-settled-rounds" className="text-lg font-black text-slate-200 font-mono mt-1">
+                            {filteredOwnerWinLoss.totalSettledRounds} ({filteredOwnerWinLoss.refundedCount} void)
                           </div>
                         </div>
                         <div className="rounded-xl bg-[#1c1545] border border-emerald-400/40 p-3.5">
@@ -3067,12 +3358,12 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                           <div
                             data-testid="owner-net-winloss"
                             className={`text-lg font-black font-mono mt-1 ${
-                              ownerWinLoss.summary.netOwnerProfitLoss >= 0
+                              filteredOwnerWinLoss.netOwnerProfitLoss >= 0
                                 ? 'text-emerald-400'
                                 : 'text-rose-400'
                             }`}
                           >
-                            {formatSignedRiel(ownerWinLoss.summary.netOwnerProfitLoss)}
+                            {formatSignedRiel(filteredOwnerWinLoss.netOwnerProfitLoss)}
                           </div>
                         </div>
                       </div>
@@ -3081,7 +3372,7 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                         {/* Win/Loss by Round */}
                         <div className="rounded-xl bg-[#100b29] border border-purple-500/20 p-4">
                           <h4 className="text-xs font-black text-amber-300 mb-2.5">
-                            ប្រាក់ចំណេញ/ខាត តាមជុំ / Lottery #12 Owner Win/Loss by Round ({ownerWinLoss.byRound.length})
+                            ប្រាក់ចំណេញ/ខាត តាមជុំ / Lottery #12 Owner Win/Loss by Round ({filteredOwnerWinLoss.byRound.length})
                           </h4>
                           <div className="max-h-60 overflow-y-auto">
                             <table className="w-full text-left text-xs">
@@ -3095,14 +3386,14 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-purple-500/10">
-                                {ownerWinLoss.byRound.length === 0 ? (
+                                {filteredOwnerWinLoss.byRound.length === 0 ? (
                                   <tr>
                                     <td colSpan={5} className="py-4 text-center text-slate-500">
-                                      No settled round wagering data yet.
+                                      No settled round wagering data for selected filter.
                                     </td>
                                   </tr>
                                 ) : (
-                                  ownerWinLoss.byRound.map((r) => (
+                                  filteredOwnerWinLoss.byRound.map((r) => (
                                     <tr key={r.roundId} className="hover:bg-purple-900/20">
                                       <td className="py-2 px-2">
                                         <div className="font-mono font-bold text-amber-300">{r.roundId}</div>
@@ -3131,7 +3422,7 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                         {/* Win/Loss by Player */}
                         <div className="rounded-xl bg-[#100b29] border border-purple-500/20 p-4">
                           <h4 className="text-xs font-black text-emerald-300 mb-2.5">
-                            ប្រាក់ចំណេញ/ខាត តាមគណនីអ្នកលេង / Owner Win/Loss by Player ({(ownerWinLoss.byPlayer ?? []).length})
+                            ប្រាក់ចំណេញ/ខាត តាមគណនីអ្នកលេង / Owner Win/Loss by Player ({filteredOwnerWinLoss.byPlayer.length})
                           </h4>
                           <div className="max-h-60 overflow-y-auto">
                             <table className="w-full text-left text-xs">
@@ -3145,14 +3436,14 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-purple-500/10">
-                                {(ownerWinLoss.byPlayer ?? []).length === 0 ? (
+                                {filteredOwnerWinLoss.byPlayer.length === 0 ? (
                                   <tr>
                                     <td colSpan={5} className="py-4 text-center text-slate-500">
-                                      No player wagering data yet.
+                                      No player wagering data for selected filter.
                                     </td>
                                   </tr>
                                 ) : (
-                                  (ownerWinLoss.byPlayer ?? []).map((p) => (
+                                  filteredOwnerWinLoss.byPlayer.map((p) => (
                                     <tr key={p.playerId} className="hover:bg-purple-900/20">
                                       <td className="py-2 px-2 font-bold text-white">{p.username}</td>
                                       <td className="py-2 px-2 text-center">{p.validBetsCount}</td>

@@ -113,7 +113,12 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
       if (!res.ok || !data.success) {
         sound.playBlocked();
         setErrorKm(data.error || 'ឈ្មោះអ្នកប្រើប្រាស់ ឬពាក្យសម្ងាត់មិនត្រឹមត្រូវ!');
-        setErrorEn(data.errorEn || 'Invalid username or password!');
+        setErrorEn(
+          data.errorEn ||
+            (res.status >= 500
+              ? data.detail || 'Server error. Please try again later.'
+              : 'Invalid username or password!')
+        );
         setIsLoading(false);
         return;
       }
