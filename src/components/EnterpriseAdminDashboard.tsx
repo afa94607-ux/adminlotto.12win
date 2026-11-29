@@ -1205,6 +1205,20 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
     }
   };
 
+  const handleToggleMaster2Permission = async (m: MasterAccountSummary) => {
+    const nextAllow = !(m.canCreateMaster2 ?? true);
+    const res = await fetch(apiUrl(`/api/admin/masters/${encodeURIComponent(m.id)}/permission`), {
+      method: 'POST',
+      headers: buildAuthHeaders(true),
+      credentials: 'include',
+      body: JSON.stringify({ canCreateMaster2: nextAllow }),
+    });
+    if (res.ok) {
+      await fetchOverviewData();
+      showToast('success', `${m.username}: Direct Master 2 creation ${nextAllow ? 'ENABLED' : 'REQUIRES APPROVAL'}`);
+    }
+  };
+
   const handleResetMasterPassword = async (m: MasterAccountSummary) => {
     const nextPass = window.prompt(`Enter new password (min 6 chars) for ${m.username}:`);
     if (!nextPass || nextPass.length < 6) return;
@@ -2597,6 +2611,20 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                                 </td>
                                 <td className="py-2.5 px-3">
                                   <div className="flex items-center justify-center gap-1.5">
+                                    {m.role === 'MASTER_1' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleToggleMaster2Permission(m)}
+                                        title="Toggle Direct Master 2 Creation Permission"
+                                        className={`px-2 py-1 rounded-lg font-bold text-[10px] cursor-pointer ${
+                                          (m.canCreateMaster2 ?? true)
+                                            ? 'bg-purple-600/80 hover:bg-purple-500 text-white'
+                                            : 'bg-slate-700 hover:bg-slate-600 text-slate-300'
+                                        }`}
+                                      >
+                                        {(m.canCreateMaster2 ?? true) ? 'M2 Direct: ON' : 'M2 Direct: OFF'}
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       data-testid={`admin-deposit-master-${m.username}`}

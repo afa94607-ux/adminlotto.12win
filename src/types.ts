@@ -274,6 +274,7 @@ export interface MasterAccountSummary {
   status: AccountStatus;
   balance: number;
   mustChangePassword?: boolean;
+  canCreateMaster2?: boolean;
   createdAt: string;
   lastLogin: string | null;
 }
