@@ -248,6 +248,7 @@ export interface PlayerAccount {
   id: string;           // e.g. "P0002456"
   username: string;     // e.g. "player6688"
   displayName: string;
+  nickname?: string;
   phone: string;
   status: AccountStatus;
   balance: number;      // in Riel (៛)
@@ -267,6 +268,7 @@ export interface MasterAccountSummary {
   username: string;
   usernamePrefix?: string;
   displayName: string;
+  nickname?: string;
   role: MasterRole;
   parentMasterId: string | null;
   createdById: string;

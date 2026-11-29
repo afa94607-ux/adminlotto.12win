@@ -160,6 +160,7 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
   // Create New Player Drawer / Panel State
   const [showCreatePanel, setShowCreatePanel] = useState<boolean>(true);
   const [createUsername, setCreateUsername] = useState<string>('');
+  const [createNickname, setCreateNickname] = useState<string>('');
   const [usernameAvailable, setUsernameAvailable] = useState<boolean | null>(null);
   const [checkingUsername, setCheckingUsername] = useState<boolean>(false);
   const [createPassword, setCreatePassword] = useState<string>('');
@@ -181,6 +182,7 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
   const [masterRoleFilter, setMasterRoleFilter] = useState<'all' | 'MASTER_1' | 'MASTER_2'>('all');
   const [newMasterUsername, setNewMasterUsername] = useState('');
   const [newMasterSuffix, setNewMasterSuffix] = useState('');
+  const [newMasterNickname, setNewMasterNickname] = useState('');
   const [newMasterPassword, setNewMasterPassword] = useState('');
   const [newMasterRole, setNewMasterRole] = useState<MasterRole>('MASTER_1');
   const [newMasterParentId, setNewMasterParentId] = useState('');
@@ -527,6 +529,7 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
         credentials: 'include',
         body: JSON.stringify({
           username: trimmedUsername,
+          nickname: createNickname.trim() || undefined,
           password: createPassword,
           status: createStatus,
         }),
@@ -542,6 +545,7 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
       sound.playWin();
       const createdPass = createPassword;
       setCreateUsername('');
+      setCreateNickname('');
       setCreatePassword('');
       setCreateConfirmPassword('');
       setUsernameAvailable(null);
@@ -1115,6 +1119,7 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
         body: JSON.stringify({
           username: usePrefix ? newMasterUsername.trim() || undefined : newMasterUsername.trim(),
           suffix: usePrefix ? newMasterSuffix.trim() || undefined : undefined,
+          nickname: newMasterNickname.trim() || undefined,
           password: newMasterPassword || undefined,
           role: newMasterRole,
           parentMasterId: newMasterRole === 'MASTER_2' ? newMasterParentId || null : null,
@@ -1129,6 +1134,7 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
       }
       setNewMasterUsername('');
       setNewMasterSuffix('');
+      setNewMasterNickname('');
       setNewMasterPassword('');
       setNewMasterRequestId('');
       await fetchOverviewData();
@@ -1230,6 +1236,46 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
     });
     if (res.ok) {
       showToast('success', `Password reset for ${m.username}`);
+    }
+  };
+
+  const handleEditMasterNickname = async (m: MasterAccountSummary) => {
+    const nextNick = window.prompt(
+      `ឈ្មោះហៅក្រៅ / Nickname for ${m.username} (leave blank to fallback to username):`,
+      m.nickname || ''
+    );
+    if (nextNick === null) return;
+    const res = await fetch(apiUrl(`/api/admin/masters/${encodeURIComponent(m.id)}/nickname`), {
+      method: 'POST',
+      headers: buildAuthHeaders(true),
+      credentials: 'include',
+      body: JSON.stringify({ nickname: nextNick.trim() }),
+    });
+    if (res.ok) {
+      await fetchOverviewData();
+      showToast('success', `Updated nickname for ${m.username}`);
+    } else {
+      showToast('error', 'Failed to update Master nickname.');
+    }
+  };
+
+  const handleEditPlayerNickname = async (p: PlayerAccount) => {
+    const nextNick = window.prompt(
+      `ឈ្មោះហៅក្រៅ / Nickname for ${p.username} (leave blank to fallback to username):`,
+      p.nickname || ''
+    );
+    if (nextNick === null) return;
+    const res = await fetch(apiUrl(`/api/admin/players/${encodeURIComponent(p.id)}/nickname`), {
+      method: 'POST',
+      headers: buildAuthHeaders(true),
+      credentials: 'include',
+      body: JSON.stringify({ nickname: nextNick.trim() }),
+    });
+    if (res.ok) {
+      await fetchOverviewData();
+      showToast('success', `Updated nickname for ${p.username}`);
+    } else {
+      showToast('error', 'Failed to update Player nickname.');
     }
   };
 
@@ -2223,8 +2269,8 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                             <div className="text-[10px] text-slate-400 font-normal">Player ID</div>
                           </th>
                           <th className="py-3 px-3 font-bold">
-                            <div>ឈ្មោះអ្នកប្រើប្រាស់</div>
-                            <div className="text-[10px] text-slate-400 font-normal">Username &amp; Role</div>
+                            <div>ឈ្មោះអ្នកប្រើប្រាស់ / ឈ្មោះហៅក្រៅ</div>
+                            <div className="text-[10px] text-slate-400 font-normal">Username &amp; Nickname</div>
                           </th>
                           <th className="py-3 px-3 font-bold">
                             <div>Parent Master</div>
@@ -2265,7 +2311,10 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                             </td>
                             <td className="py-3 px-3 font-bold text-white">
                               <div>{p.username}</div>
-                              <div className="text-[10px] text-amber-300/80 font-mono">PLAYER</div>
+                              <div className="text-[10px] text-amber-300/90">
+                                {p.nickname && p.nickname !== p.username ? p.nickname : p.username}
+                              </div>
+                              <div className="text-[9px] text-slate-400 font-mono">PLAYER</div>
                             </td>
                             <td className="py-3 px-3 text-xs">
                               {p.parentMasterId ? (
@@ -2315,6 +2364,15 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                             </td>
                             <td className="py-3 px-3">
                               <div className="flex items-center justify-center gap-1.5">
+                                <button
+                                  type="button"
+                                  data-testid={`edit-player-nickname-${p.username}`}
+                                  onClick={() => handleEditPlayerNickname(p)}
+                                  className="px-2 py-1 rounded-lg bg-purple-700/80 hover:bg-purple-600 text-white text-[10px] font-bold transition-colors cursor-pointer"
+                                  title="Edit Nickname"
+                                >
+                                  Nick
+                                </button>
                                 <button
                                   type="button"
                                   data-testid={`edit-player-${p.username}`}
@@ -2523,6 +2581,14 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                       />
                     )}
                     <input
+                      type="text"
+                      value={newMasterNickname}
+                      onChange={(e) => setNewMasterNickname(e.target.value)}
+                      data-testid="admin-create-master-nickname"
+                      placeholder="Nickname (Optional)"
+                      className="px-3 py-2 rounded-xl bg-[#140f33] border border-purple-500/30 text-xs text-white"
+                    />
+                    <input
                       type="password"
                       value={newMasterPassword}
                       onChange={(e) => setNewMasterPassword(e.target.value)}
@@ -2546,7 +2612,7 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                       <thead>
                         <tr className="border-b border-purple-500/20 text-slate-300 bg-[#1a1340]">
                           <th className="py-2.5 px-3">ID &amp; Prefix</th>
-                          <th className="py-2.5 px-3">Username</th>
+                          <th className="py-2.5 px-3">Username &amp; Nickname</th>
                           <th className="py-2.5 px-3">Role &amp; Parent</th>
                           <th className="py-2.5 px-3 text-right">Wallet Balance</th>
                           <th className="py-2.5 px-3 text-right">Received / Returned</th>
@@ -2582,7 +2648,12 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                                     prefix: {m.usernamePrefix || m.username.toLowerCase()}
                                   </div>
                                 </td>
-                                <td className="py-2.5 px-3 font-bold text-white">{m.username}</td>
+                                <td className="py-2.5 px-3">
+                                  <div className="font-bold text-white">{m.username}</div>
+                                  <div className="text-[10px] text-amber-300/90">
+                                    {m.nickname && m.nickname !== m.username ? m.nickname : m.username}
+                                  </div>
+                                </td>
                                 <td className="py-2.5 px-3">
                                   <div className="font-mono text-purple-200">{m.role}</div>
                                   <div className="text-[10px] text-slate-400">
@@ -2656,6 +2727,15 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                                       className="px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px] cursor-pointer"
                                     >
                                       Withdraw
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid={`admin-edit-master-nickname-${m.username}`}
+                                      onClick={() => handleEditMasterNickname(m)}
+                                      title="Edit Nickname"
+                                      className="px-2 py-1 rounded-lg bg-purple-700/80 hover:bg-purple-600 text-white font-bold text-[10px] cursor-pointer"
+                                    >
+                                      Nickname
                                     </button>
                                     <button
                                       type="button"
@@ -2893,6 +2973,24 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                           ឈ្មោះនេះមានរួចហើយ! / Username is already taken.
                         </span>
                       )}
+                    </div>
+
+                    {/* Nickname Field */}
+                    <div>
+                      <label className="block text-xs font-bold text-white mb-1">
+                        ឈ្មោះហៅក្រៅ (មិនបង្ខំ)
+                        <span className="block text-[10px] text-slate-300 font-normal">
+                          Nickname (Optional)
+                        </span>
+                      </label>
+                      <input
+                        type="text"
+                        value={createNickname}
+                        onChange={(e) => setCreateNickname(e.target.value)}
+                        placeholder="ឧទាហរណ៍: Sokha VIP"
+                        data-testid="create-player-nickname"
+                        className="w-full bg-[#120d2b] border border-purple-400/35 rounded-xl px-3 h-10 text-xs text-white focus:outline-none"
+                      />
                     </div>
 
                     {/* Password Field + Generate Secure Password */}
