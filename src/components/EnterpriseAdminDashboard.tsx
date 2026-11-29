@@ -55,6 +55,7 @@ import {
   MasterAccountSummary,
   Master2RequestSummary,
   MasterRole,
+  WalletLedgerEntry,
 } from '../types';
 import { AnimalArtwork } from './AnimalIllustrations';
 import { buildAuthHeaders, realtimeSync, setAdminToken } from '../utils/realtimeSync';
@@ -176,13 +177,23 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
   const [playerParentFilter, setPlayerParentFilter] = useState<string>('all');
   const [masters, setMasters] = useState<MasterAccountSummary[]>([]);
   const [masterRequests, setMasterRequests] = useState<Master2RequestSummary[]>([]);
+  const [walletLedger, setWalletLedger] = useState<WalletLedgerEntry[]>([]);
   const [masterRoleFilter, setMasterRoleFilter] = useState<'all' | 'MASTER_1' | 'MASTER_2'>('all');
   const [newMasterUsername, setNewMasterUsername] = useState('');
+  const [newMasterSuffix, setNewMasterSuffix] = useState('');
   const [newMasterPassword, setNewMasterPassword] = useState('');
   const [newMasterRole, setNewMasterRole] = useState<MasterRole>('MASTER_1');
   const [newMasterParentId, setNewMasterParentId] = useState('');
   const [newMasterRequestId, setNewMasterRequestId] = useState('');
   const [isCreatingMaster, setIsCreatingMaster] = useState(false);
+  const [masterWalletModal, setMasterWalletModal] = useState<{
+    master: MasterAccountSummary;
+    type: 'deposit' | 'withdraw';
+    amount: string;
+    note: string;
+    confirming: boolean;
+  } | null>(null);
+  const [submittingMasterWallet, setSubmittingMasterWallet] = useState(false);
   const [playerPage, setPlayerPage] = useState<number>(1);
   const [rowsPerPage, setRowsPerPage] = useState<number>(5);
 
@@ -298,6 +309,7 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
       if (data.players) setPlayers(data.players);
       if (data.masters) setMasters(data.masters);
       if (data.masterRequests) setMasterRequests(data.masterRequests);
+      if (data.walletLedger) setWalletLedger(data.walletLedger);
       if (data.recentBets) setRecentBets(data.recentBets);
       if (data.transactions) setTransactions(data.transactions);
       if (data.history) setHistory(data.history);
@@ -1086,8 +1098,12 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
 
   const handleCreateMaster = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newMasterUsername.trim() || newMasterPassword.length < 6) {
-      showToast('error', 'Master username & password (min 6 chars) required.');
+    const usePrefix = newMasterRole === 'MASTER_2' && Boolean(newMasterParentId);
+    if (
+      (usePrefix ? !newMasterSuffix.trim() && !newMasterUsername.trim() : !newMasterUsername.trim()) ||
+      (!newMasterRequestId && newMasterPassword.length < 6)
+    ) {
+      showToast('error', 'Master username/suffix & password (min 6 chars) required.');
       return;
     }
     setIsCreatingMaster(true);
@@ -1097,8 +1113,9 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
         headers: buildAuthHeaders(true),
         credentials: 'include',
         body: JSON.stringify({
-          username: newMasterUsername.trim(),
-          password: newMasterPassword,
+          username: usePrefix ? newMasterUsername.trim() || undefined : newMasterUsername.trim(),
+          suffix: usePrefix ? newMasterSuffix.trim() || undefined : undefined,
+          password: newMasterPassword || undefined,
           role: newMasterRole,
           parentMasterId: newMasterRole === 'MASTER_2' ? newMasterParentId || null : null,
           requestId: newMasterRequestId || undefined,
@@ -1111,6 +1128,7 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
         return;
       }
       setNewMasterUsername('');
+      setNewMasterSuffix('');
       setNewMasterPassword('');
       setNewMasterRequestId('');
       await fetchOverviewData();
@@ -1119,6 +1137,57 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
       showToast('error', 'Failed to create Master account.');
     } finally {
       setIsCreatingMaster(false);
+    }
+  };
+
+  const handleMasterWalletSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!masterWalletModal) return;
+    const numericAmount = Math.round(Number(masterWalletModal.amount || 0));
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      showToast('error', 'Enter a positive amount in KHR.');
+      return;
+    }
+    if (masterWalletModal.type === 'withdraw' && numericAmount > masterWalletModal.master.balance) {
+      showToast('error', 'Insufficient Master wallet balance.');
+      return;
+    }
+    if (!masterWalletModal.confirming) {
+      setMasterWalletModal({ ...masterWalletModal, confirming: true });
+      return;
+    }
+    setSubmittingMasterWallet(true);
+    try {
+      const refId = `AREF-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+      const res = await fetch(
+        apiUrl(`/api/admin/masters/${encodeURIComponent(masterWalletModal.master.id)}/wallet`),
+        {
+          method: 'POST',
+          headers: buildAuthHeaders(true),
+          credentials: 'include',
+          body: JSON.stringify({
+            type: masterWalletModal.type,
+            amount: numericAmount,
+            referenceId: refId,
+            note: masterWalletModal.note.trim(),
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showToast('error', data.error || 'Wallet operation failed.');
+        return;
+      }
+      setMasterWalletModal(null);
+      await fetchOverviewData();
+      showToast(
+        'success',
+        `${masterWalletModal.type.toUpperCase()} ${numericAmount.toLocaleString()}៛ (${data.referenceId})`
+      );
+    } catch {
+      showToast('error', 'Wallet operation failed.');
+    } finally {
+      setSubmittingMasterWallet(false);
     }
   };
 
@@ -2383,27 +2452,14 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                   {/* Create Master Form */}
                   <form
                     onSubmit={handleCreateMaster}
-                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 bg-[#1a1340] p-3.5 rounded-xl border border-purple-500/25"
+                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 bg-[#1a1340] p-3.5 rounded-xl border border-purple-500/25"
                   >
-                    <input
-                      type="text"
-                      value={newMasterUsername}
-                      onChange={(e) => setNewMasterUsername(e.target.value)}
-                      data-testid="admin-create-master-username"
-                      placeholder="Master username..."
-                      className="px-3 py-2 rounded-xl bg-[#140f33] border border-purple-500/30 text-xs text-white"
-                    />
-                    <input
-                      type="password"
-                      value={newMasterPassword}
-                      onChange={(e) => setNewMasterPassword(e.target.value)}
-                      data-testid="admin-create-master-password"
-                      placeholder="Initial password (min 6)..."
-                      className="px-3 py-2 rounded-xl bg-[#140f33] border border-purple-500/30 text-xs text-white"
-                    />
                     <select
                       value={newMasterRole}
-                      onChange={(e) => setNewMasterRole(e.target.value as MasterRole)}
+                      onChange={(e) => {
+                        setNewMasterRole(e.target.value as MasterRole);
+                        setNewMasterSuffix('');
+                      }}
                       data-testid="admin-create-master-role"
                       className="px-3 py-2 rounded-xl bg-[#140f33] border border-purple-500/30 text-xs text-white"
                     >
@@ -2422,10 +2478,44 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                         .filter((m) => m.role === 'MASTER_1')
                         .map((m1) => (
                           <option key={m1.id} value={m1.id}>
-                            {m1.username} ({m1.id})
+                            {m1.username} ({m1.usernamePrefix || m1.username.toLowerCase()})
                           </option>
                         ))}
                     </select>
+                    {newMasterRole === 'MASTER_2' && newMasterParentId && !newMasterRequestId ? (
+                      <div className="sm:col-span-2 flex items-center gap-1 bg-[#140f33] border border-purple-500/30 rounded-xl px-2.5 py-1.5">
+                        <span className="text-xs font-mono text-amber-300 font-bold shrink-0">
+                          {masterById.get(newMasterParentId)?.usernamePrefix ||
+                            masterById.get(newMasterParentId)?.username.toLowerCase() ||
+                            ''}
+                        </span>
+                        <input
+                          type="text"
+                          value={newMasterSuffix}
+                          onChange={(e) => setNewMasterSuffix(e.target.value)}
+                          data-testid="admin-create-master-suffix"
+                          placeholder="Suffix (e.g. Aa01)"
+                          className="w-full bg-transparent text-xs text-white focus:outline-none"
+                        />
+                      </div>
+                    ) : (
+                      <input
+                        type="text"
+                        value={newMasterUsername}
+                        onChange={(e) => setNewMasterUsername(e.target.value)}
+                        data-testid="admin-create-master-username"
+                        placeholder="Master username (e.g. Afa)"
+                        className="sm:col-span-2 px-3 py-2 rounded-xl bg-[#140f33] border border-purple-500/30 text-xs text-white"
+                      />
+                    )}
+                    <input
+                      type="password"
+                      value={newMasterPassword}
+                      onChange={(e) => setNewMasterPassword(e.target.value)}
+                      data-testid="admin-create-master-password"
+                      placeholder={newMasterRequestId ? 'Optional override pass' : 'Password (min 6)'}
+                      className="px-3 py-2 rounded-xl bg-[#140f33] border border-purple-500/30 text-xs text-white"
+                    />
                     <button
                       type="submit"
                       disabled={isCreatingMaster}
@@ -2441,77 +2531,231 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                     <table className="w-full text-left text-xs">
                       <thead>
                         <tr className="border-b border-purple-500/20 text-slate-300 bg-[#1a1340]">
-                          <th className="py-2.5 px-3">ID</th>
+                          <th className="py-2.5 px-3">ID &amp; Prefix</th>
                           <th className="py-2.5 px-3">Username</th>
-                          <th className="py-2.5 px-3">Role</th>
-                          <th className="py-2.5 px-3">Parent Master 1</th>
+                          <th className="py-2.5 px-3">Role &amp; Parent</th>
+                          <th className="py-2.5 px-3 text-right">Wallet Balance</th>
+                          <th className="py-2.5 px-3 text-right">Received / Returned</th>
                           <th className="py-2.5 px-3">Status</th>
-                          <th className="py-2.5 px-3 text-center">Actions</th>
+                          <th className="py-2.5 px-3 text-center">Wallet &amp; Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-purple-500/15">
                         {filteredMasters.length === 0 ? (
                           <tr>
-                            <td colSpan={6} className="py-5 text-center text-slate-400">
+                            <td colSpan={7} className="py-5 text-center text-slate-400">
                               No Master accounts configured yet.
                             </td>
                           </tr>
                         ) : (
-                          filteredMasters.map((m) => (
-                            <tr key={m.id} data-testid={`admin-master-row-${m.username}`}>
-                              <td className="py-2.5 px-3 font-mono text-amber-300 font-bold">{m.id}</td>
-                              <td className="py-2.5 px-3 font-bold text-white">{m.username}</td>
-                              <td className="py-2.5 px-3 font-mono text-purple-200">{m.role}</td>
-                              <td className="py-2.5 px-3 font-mono text-slate-300">
-                                {m.parentMasterId
-                                  ? masterById.get(m.parentMasterId)?.username || m.parentMasterId
-                                  : 'OWNER ADMIN'}
-                              </td>
-                              <td className="py-2.5 px-3">
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                    m.status === 'active'
-                                      ? 'bg-emerald-500/20 text-emerald-300'
-                                      : 'bg-rose-500/20 text-rose-300'
-                                  }`}
-                                >
-                                  {m.status}
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-3">
-                                <div className="flex items-center justify-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleResetMasterPassword(m)}
-                                    title="Reset Master Password"
-                                    className="p-1.5 rounded-lg bg-amber-500/85 hover:bg-amber-400 text-slate-950 cursor-pointer"
-                                  >
-                                    <Key className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleToggleMasterStatus(m)}
-                                    title={m.status === 'active' ? 'Disable Master' : 'Activate Master'}
-                                    className={`p-1.5 rounded-lg cursor-pointer ${
+                          filteredMasters.map((m) => {
+                            const received = walletLedger
+                              .filter((w) => w.targetId === m.id)
+                              .reduce((s, w) => s + w.amount, 0);
+                            const returned = walletLedger
+                              .filter(
+                                (w) =>
+                                  w.sourceId === m.id &&
+                                  (w.transferKind === 'admin_withdraw_master' ||
+                                    w.transferKind === 'master1_withdraw_master2')
+                              )
+                              .reduce((s, w) => s + w.amount, 0);
+                            return (
+                              <tr key={m.id} data-testid={`admin-master-row-${m.username}`}>
+                                <td className="py-2.5 px-3">
+                                  <div className="font-mono text-amber-300 font-bold">{m.id}</div>
+                                  <div className="text-[10px] text-purple-300 font-mono">
+                                    prefix: {m.usernamePrefix || m.username.toLowerCase()}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 font-bold text-white">{m.username}</td>
+                                <td className="py-2.5 px-3">
+                                  <div className="font-mono text-purple-200">{m.role}</div>
+                                  <div className="text-[10px] text-slate-400">
+                                    {m.parentMasterId
+                                      ? masterById.get(m.parentMasterId)?.username || m.parentMasterId
+                                      : 'OWNER ADMIN'}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono font-black text-emerald-300">
+                                  {(m.balance || 0).toLocaleString()}៛
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono text-[11px]">
+                                  <div className="text-emerald-300">+{received.toLocaleString()}៛</div>
+                                  <div className="text-amber-300">-{returned.toLocaleString()}៛</div>
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                                       m.status === 'active'
-                                        ? 'bg-rose-600/80 hover:bg-rose-500 text-white'
-                                        : 'bg-emerald-600/80 hover:bg-emerald-500 text-white'
+                                        ? 'bg-emerald-500/20 text-emerald-300'
+                                        : 'bg-rose-500/20 text-rose-300'
                                     }`}
                                   >
-                                    {m.status === 'active' ? (
-                                      <Ban className="w-3.5 h-3.5" />
-                                    ) : (
-                                      <Check className="w-3.5 h-3.5" />
-                                    )}
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          ))
+                                    {m.status}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <div className="flex items-center justify-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      data-testid={`admin-deposit-master-${m.username}`}
+                                      onClick={() =>
+                                        setMasterWalletModal({
+                                          master: m,
+                                          type: 'deposit',
+                                          amount: '100000',
+                                          note: '',
+                                          confirming: false,
+                                        })
+                                      }
+                                      className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer"
+                                    >
+                                      Deposit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-testid={`admin-withdraw-master-${m.username}`}
+                                      onClick={() =>
+                                        setMasterWalletModal({
+                                          master: m,
+                                          type: 'withdraw',
+                                          amount: '50000',
+                                          note: '',
+                                          confirming: false,
+                                        })
+                                      }
+                                      className="px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px] cursor-pointer"
+                                    >
+                                      Withdraw
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleResetMasterPassword(m)}
+                                      title="Reset Master Password"
+                                      className="p-1.5 rounded-lg bg-amber-500/85 hover:bg-amber-400 text-slate-950 cursor-pointer"
+                                    >
+                                      <Key className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleMasterStatus(m)}
+                                      title={m.status === 'active' ? 'Disable Master' : 'Activate Master'}
+                                      className={`p-1.5 rounded-lg cursor-pointer ${
+                                        m.status === 'active'
+                                          ? 'bg-rose-600/80 hover:bg-rose-500 text-white'
+                                          : 'bg-emerald-600/80 hover:bg-emerald-500 text-white'
+                                      }`}
+                                    >
+                                      {m.status === 'active' ? (
+                                        <Ban className="w-3.5 h-3.5" />
+                                      ) : (
+                                        <Check className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
                   </div>
+
+                  {masterWalletModal && (
+                    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+                      <form
+                        onSubmit={handleMasterWalletSubmit}
+                        className="w-full max-w-md rounded-2xl bg-[#140f33] border border-amber-400/45 p-5 space-y-3 shadow-2xl"
+                      >
+                        <h4 className="text-sm font-black text-amber-300">
+                          {masterWalletModal.type === 'deposit'
+                            ? 'Admin Deposit to Master Wallet'
+                            : 'Admin Withdraw from Master Wallet'}
+                        </h4>
+                        <div className="bg-[#1a1340] rounded-xl p-3 text-xs space-y-1 border border-purple-500/25">
+                          <div>
+                            Target Master:{' '}
+                            <strong className="text-white">
+                              {masterWalletModal.master.username} ({masterWalletModal.master.id})
+                            </strong>
+                          </div>
+                          <div>
+                            Current Balance:{' '}
+                            <strong className="text-emerald-300 font-mono">
+                              {(masterWalletModal.master.balance || 0).toLocaleString()}៛
+                            </strong>
+                          </div>
+                          <div>
+                            Funding Source:{' '}
+                            <strong className="text-purple-200">Owner Admin Treasury</strong>
+                          </div>
+                          {masterWalletModal.confirming && (
+                            <div>
+                              New Projected Balance:{' '}
+                              <strong className="text-amber-300 font-mono">
+                                {(masterWalletModal.type === 'deposit'
+                                  ? (masterWalletModal.master.balance || 0) +
+                                    Math.round(Number(masterWalletModal.amount || 0))
+                                  : (masterWalletModal.master.balance || 0) -
+                                    Math.round(Number(masterWalletModal.amount || 0))
+                                ).toLocaleString()}
+                                ៛
+                              </strong>
+                            </div>
+                          )}
+                        </div>
+                        <input
+                          type="number"
+                          min={1}
+                          value={masterWalletModal.amount}
+                          onChange={(e) =>
+                            setMasterWalletModal({
+                              ...masterWalletModal,
+                              amount: e.target.value,
+                              confirming: false,
+                            })
+                          }
+                          placeholder="Amount (KHR)"
+                          className="w-full px-3 py-2 rounded-xl bg-[#1c1545] border border-purple-500/35 text-xs text-white"
+                        />
+                        <input
+                          type="text"
+                          value={masterWalletModal.note}
+                          onChange={(e) =>
+                            setMasterWalletModal({ ...masterWalletModal, note: e.target.value })
+                          }
+                          placeholder="Audit note (optional)"
+                          className="w-full px-3 py-2 rounded-xl bg-[#1c1545] border border-purple-500/35 text-xs text-white"
+                        />
+                        <div className="flex justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setMasterWalletModal(null)}
+                            className="px-3.5 py-1.5 rounded-xl bg-purple-900/50 text-xs font-bold cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={submittingMasterWallet}
+                            className={`px-4 py-1.5 rounded-xl text-xs font-black cursor-pointer ${
+                              masterWalletModal.type === 'deposit'
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-amber-500 text-slate-950'
+                            }`}
+                          >
+                            {submittingMasterWallet
+                              ? 'Processing...'
+                              : masterWalletModal.confirming
+                              ? 'Confirm & Execute'
+                              : 'Review & Confirm'}
+                          </button>
+                        </div>
+                      </form>
+                    </div>
+                  )}
 
                   {masterRequests.filter((r) => r.status === 'pending').length > 0 && (
                     <div className="pt-2 border-t border-purple-500/20 text-xs">

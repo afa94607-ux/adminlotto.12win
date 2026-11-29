@@ -265,14 +265,41 @@ export interface PlayerAccount {
 export interface MasterAccountSummary {
   id: string;
   username: string;
+  usernamePrefix?: string;
   displayName: string;
   role: MasterRole;
   parentMasterId: string | null;
   createdById: string;
   createdByUsername: string;
   status: AccountStatus;
+  balance: number;
+  mustChangePassword?: boolean;
   createdAt: string;
   lastLogin: string | null;
+}
+
+export interface WalletLedgerEntry {
+  id: string;
+  referenceId: string;
+  transferKind: string;
+  operatorId: string;
+  operatorUsername: string;
+  operatorRole: string;
+  sourceType: string;
+  sourceId: string;
+  sourceUsername: string;
+  targetType: string;
+  targetId: string;
+  targetUsername: string;
+  amount: number;
+  sourceBalanceBefore: number | null;
+  sourceBalanceAfter: number | null;
+  targetBalanceBefore: number | null;
+  targetBalanceAfter: number | null;
+  note: string;
+  status: string;
+  timestamp: number;
+  dateString: string;
 }
 
 export interface Master2RequestSummary {
