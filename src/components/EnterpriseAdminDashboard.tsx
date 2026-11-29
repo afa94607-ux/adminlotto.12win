@@ -52,6 +52,9 @@ import {
   AuditLogEntry,
   PlatformSettings,
   OwnerLottery12Report,
+  MasterAccountSummary,
+  Master2RequestSummary,
+  MasterRole,
 } from '../types';
 import { AnimalArtwork } from './AnimalIllustrations';
 import { buildAuthHeaders, realtimeSync, setAdminToken } from '../utils/realtimeSync';
@@ -167,6 +170,19 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
   // Player Directory Search, Filter, Pagination
   const [playerSearch, setPlayerSearch] = useState<string>('');
   const [playerStatusFilter, setPlayerStatusFilter] = useState<'all' | 'active' | 'disabled'>('all');
+  const [playerOriginFilter, setPlayerOriginFilter] = useState<
+    'all' | 'admin' | 'master1' | 'master2'
+  >('all');
+  const [playerParentFilter, setPlayerParentFilter] = useState<string>('all');
+  const [masters, setMasters] = useState<MasterAccountSummary[]>([]);
+  const [masterRequests, setMasterRequests] = useState<Master2RequestSummary[]>([]);
+  const [masterRoleFilter, setMasterRoleFilter] = useState<'all' | 'MASTER_1' | 'MASTER_2'>('all');
+  const [newMasterUsername, setNewMasterUsername] = useState('');
+  const [newMasterPassword, setNewMasterPassword] = useState('');
+  const [newMasterRole, setNewMasterRole] = useState<MasterRole>('MASTER_1');
+  const [newMasterParentId, setNewMasterParentId] = useState('');
+  const [newMasterRequestId, setNewMasterRequestId] = useState('');
+  const [isCreatingMaster, setIsCreatingMaster] = useState(false);
   const [playerPage, setPlayerPage] = useState<number>(1);
   const [rowsPerPage, setRowsPerPage] = useState<number>(5);
 
@@ -280,6 +296,8 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
       const data = await res.json();
 
       if (data.players) setPlayers(data.players);
+      if (data.masters) setMasters(data.masters);
+      if (data.masterRequests) setMasterRequests(data.masterRequests);
       if (data.recentBets) setRecentBets(data.recentBets);
       if (data.transactions) setTransactions(data.transactions);
       if (data.history) setHistory(data.history);
@@ -1066,7 +1084,90 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
     showToast('success', 'បានទាញយករបាយការណ៍ CSV ដោយជោគជ័យ!');
   };
 
+  const handleCreateMaster = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newMasterUsername.trim() || newMasterPassword.length < 6) {
+      showToast('error', 'Master username & password (min 6 chars) required.');
+      return;
+    }
+    setIsCreatingMaster(true);
+    try {
+      const res = await fetch(apiUrl('/api/admin/masters'), {
+        method: 'POST',
+        headers: buildAuthHeaders(true),
+        credentials: 'include',
+        body: JSON.stringify({
+          username: newMasterUsername.trim(),
+          password: newMasterPassword,
+          role: newMasterRole,
+          parentMasterId: newMasterRole === 'MASTER_2' ? newMasterParentId || null : null,
+          requestId: newMasterRequestId || undefined,
+          status: 'active',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showToast('error', data.error || 'Failed to create Master account.');
+        return;
+      }
+      setNewMasterUsername('');
+      setNewMasterPassword('');
+      setNewMasterRequestId('');
+      await fetchOverviewData();
+      showToast('success', `Created ${newMasterRole}: ${data.master?.username}`);
+    } catch {
+      showToast('error', 'Failed to create Master account.');
+    } finally {
+      setIsCreatingMaster(false);
+    }
+  };
+
+  const handleToggleMasterStatus = async (m: MasterAccountSummary) => {
+    const nextStatus = m.status === 'active' ? 'disabled' : 'active';
+    const res = await fetch(apiUrl(`/api/admin/masters/${encodeURIComponent(m.id)}/status`), {
+      method: 'POST',
+      headers: buildAuthHeaders(true),
+      credentials: 'include',
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    if (res.ok) {
+      await fetchOverviewData();
+      showToast('success', `${m.username} -> ${nextStatus}`);
+    }
+  };
+
+  const handleResetMasterPassword = async (m: MasterAccountSummary) => {
+    const nextPass = window.prompt(`Enter new password (min 6 chars) for ${m.username}:`);
+    if (!nextPass || nextPass.length < 6) return;
+    const res = await fetch(apiUrl(`/api/admin/masters/${encodeURIComponent(m.id)}/password`), {
+      method: 'POST',
+      headers: buildAuthHeaders(true),
+      credentials: 'include',
+      body: JSON.stringify({ password: nextPass }),
+    });
+    if (res.ok) {
+      showToast('success', `Password reset for ${m.username}`);
+    }
+  };
+
   // Filtered & Paginated Players
+  const masterById = useMemo(() => {
+    const map = new Map<string, MasterAccountSummary>();
+    for (const m of masters) map.set(m.id, m);
+    return map;
+  }, [masters]);
+
+  const filteredMasters = useMemo(() => {
+    const s = playerSearch.trim().toLowerCase();
+    return masters.filter((m) => {
+      const matchRole = masterRoleFilter === 'all' || m.role === masterRoleFilter;
+      const matchStatus = playerStatusFilter === 'all' || m.status === playerStatusFilter;
+      const matchSearch =
+        !s || m.username.toLowerCase().includes(s) || m.id.toLowerCase().includes(s);
+      return matchRole && matchStatus && matchSearch;
+    });
+  }, [masters, masterRoleFilter, playerStatusFilter, playerSearch]);
+
   const filteredPlayers = useMemo(() => {
     return players.filter((p) => {
       const s = playerSearch.trim().toLowerCase();
@@ -1074,12 +1175,20 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
         !s ||
         p.username.toLowerCase().includes(s) ||
         p.id.toLowerCase().includes(s) ||
-        p.displayName.toLowerCase().includes(s);
+        p.displayName.toLowerCase().includes(s) ||
+        (p.createdByUsername || '').toLowerCase().includes(s);
       const matchStatus =
         playerStatusFilter === 'all' || p.status === playerStatusFilter;
-      return matchSearch && matchStatus;
+      const matchOrigin =
+        playerOriginFilter === 'all' ||
+        (playerOriginFilter === 'admin' && !p.parentMasterId) ||
+        (playerOriginFilter === 'master1' && p.parentMasterRole === 'MASTER_1') ||
+        (playerOriginFilter === 'master2' && p.parentMasterRole === 'MASTER_2');
+      const matchParent =
+        playerParentFilter === 'all' || (p.parentMasterId || '') === playerParentFilter;
+      return matchSearch && matchStatus && matchOrigin && matchParent;
     });
-  }, [players, playerSearch, playerStatusFilter]);
+  }, [players, playerSearch, playerStatusFilter, playerOriginFilter, playerParentFilter]);
 
   const totalPlayerPages = Math.max(1, Math.ceil(filteredPlayers.length / rowsPerPage));
   const paginatedPlayers = useMemo(() => {
@@ -1959,6 +2068,40 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                         />
                       </div>
 
+                      {/* Origin / Hierarchy Filter */}
+                      <select
+                        value={playerOriginFilter}
+                        onChange={(e) => {
+                          setPlayerOriginFilter(e.target.value as any);
+                          setPlayerPage(1);
+                        }}
+                        data-testid="player-directory-origin-filter"
+                        className="bg-[#1c1545] border border-purple-400/30 rounded-xl px-3 py-1.5 text-xs font-semibold text-white focus:outline-none cursor-pointer"
+                      >
+                        <option value="all">គ្រប់ប្រភព (All Accounts)</option>
+                        <option value="admin">Admin-created Players</option>
+                        <option value="master1">Players Created by Master 1</option>
+                        <option value="master2">Players Created by Master 2</option>
+                      </select>
+
+                      {/* Parent Master Filter */}
+                      <select
+                        value={playerParentFilter}
+                        onChange={(e) => {
+                          setPlayerParentFilter(e.target.value);
+                          setPlayerPage(1);
+                        }}
+                        data-testid="player-directory-parent-filter"
+                        className="bg-[#1c1545] border border-purple-400/30 rounded-xl px-3 py-1.5 text-xs font-semibold text-white focus:outline-none cursor-pointer"
+                      >
+                        <option value="all">គ្រប់ Parent Master</option>
+                        {masters.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.username} ({m.role})
+                          </option>
+                        ))}
+                      </select>
+
                       {/* Status Filter */}
                       <select
                         value={playerStatusFilter}
@@ -1998,7 +2141,11 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                           </th>
                           <th className="py-3 px-3 font-bold">
                             <div>ឈ្មោះអ្នកប្រើប្រាស់</div>
-                            <div className="text-[10px] text-slate-400 font-normal">Username</div>
+                            <div className="text-[10px] text-slate-400 font-normal">Username &amp; Role</div>
+                          </th>
+                          <th className="py-3 px-3 font-bold">
+                            <div>Parent Master</div>
+                            <div className="text-[10px] text-slate-400 font-normal">Created By</div>
                           </th>
                           <th className="py-3 px-3 font-bold">
                             <div>ស្ថានភាព</div>
@@ -2033,7 +2180,29 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                             <td className="py-3 px-3 font-mono font-bold text-purple-200">
                               {p.id}
                             </td>
-                            <td className="py-3 px-3 font-bold text-white">{p.username}</td>
+                            <td className="py-3 px-3 font-bold text-white">
+                              <div>{p.username}</div>
+                              <div className="text-[10px] text-amber-300/80 font-mono">PLAYER</div>
+                            </td>
+                            <td className="py-3 px-3 text-xs">
+                              {p.parentMasterId ? (
+                                <>
+                                  <div className="font-bold text-purple-200">
+                                    {masterById.get(p.parentMasterId)?.username || p.parentMasterId}
+                                  </div>
+                                  <div className="text-[10px] text-amber-300/80 font-mono">
+                                    {p.parentMasterRole || ''} • By {p.createdByUsername || p.parentMasterId}
+                                  </div>
+                                </>
+                              ) : (
+                                <>
+                                  <div className="text-slate-300">Owner Admin</div>
+                                  <div className="text-[10px] text-slate-400 font-mono">
+                                    By {p.createdByUsername || 'Admin'}
+                                  </div>
+                                </>
+                              )}
+                            </td>
                             <td className="py-3 px-3">
                               {p.status === 'active' ? (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[11px] font-bold">
@@ -2115,7 +2284,7 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                         ))}
                         {paginatedPlayers.length === 0 && (
                           <tr>
-                            <td colSpan={8} className="py-8 text-center text-slate-400">
+                            <td colSpan={9} className="py-8 text-center text-slate-400">
                               រកមិនឃើញគណនីអ្នកប្រើប្រាស់ទេ / No matching player accounts found.
                             </td>
                           </tr>
@@ -2182,6 +2351,202 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                       </select>
                     </div>
                   </div>
+                </div>
+
+                {/* Master 1 & Master 2 Hierarchy Management (Owner Admin Control) */}
+                <div
+                  className="rounded-2xl bg-[#140f33] border border-amber-400/35 p-4 sm:p-5 space-y-4 shadow-xl"
+                  data-testid="admin-masters-panel"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm sm:text-base font-black text-amber-300 flex items-center gap-2">
+                        <Crown className="w-4 h-4" />
+                        <span>ការគ្រប់គ្រងគណនី Master 1 / Master 2</span>
+                      </h3>
+                      <p className="text-[11px] text-purple-200/80">
+                        Create Master 1 &amp; Master 2 accounts, assign hierarchy, reset passwords, and activate/disable access
+                      </p>
+                    </div>
+                    <select
+                      value={masterRoleFilter}
+                      onChange={(e) => setMasterRoleFilter(e.target.value as any)}
+                      data-testid="master-role-filter"
+                      className="bg-[#1c1545] border border-purple-400/30 rounded-xl px-3 py-1.5 text-xs font-semibold text-white"
+                    >
+                      <option value="all">All Masters ({masters.length})</option>
+                      <option value="MASTER_1">Master 1</option>
+                      <option value="MASTER_2">Master 2</option>
+                    </select>
+                  </div>
+
+                  {/* Create Master Form */}
+                  <form
+                    onSubmit={handleCreateMaster}
+                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 bg-[#1a1340] p-3.5 rounded-xl border border-purple-500/25"
+                  >
+                    <input
+                      type="text"
+                      value={newMasterUsername}
+                      onChange={(e) => setNewMasterUsername(e.target.value)}
+                      data-testid="admin-create-master-username"
+                      placeholder="Master username..."
+                      className="px-3 py-2 rounded-xl bg-[#140f33] border border-purple-500/30 text-xs text-white"
+                    />
+                    <input
+                      type="password"
+                      value={newMasterPassword}
+                      onChange={(e) => setNewMasterPassword(e.target.value)}
+                      data-testid="admin-create-master-password"
+                      placeholder="Initial password (min 6)..."
+                      className="px-3 py-2 rounded-xl bg-[#140f33] border border-purple-500/30 text-xs text-white"
+                    />
+                    <select
+                      value={newMasterRole}
+                      onChange={(e) => setNewMasterRole(e.target.value as MasterRole)}
+                      data-testid="admin-create-master-role"
+                      className="px-3 py-2 rounded-xl bg-[#140f33] border border-purple-500/30 text-xs text-white"
+                    >
+                      <option value="MASTER_1">MASTER_1</option>
+                      <option value="MASTER_2">MASTER_2</option>
+                    </select>
+                    <select
+                      value={newMasterParentId}
+                      onChange={(e) => setNewMasterParentId(e.target.value)}
+                      disabled={newMasterRole !== 'MASTER_2'}
+                      data-testid="admin-create-master-parent"
+                      className="px-3 py-2 rounded-xl bg-[#140f33] border border-purple-500/30 text-xs text-white disabled:opacity-45"
+                    >
+                      <option value="">Parent Master 1 (Optional)</option>
+                      {masters
+                        .filter((m) => m.role === 'MASTER_1')
+                        .map((m1) => (
+                          <option key={m1.id} value={m1.id}>
+                            {m1.username} ({m1.id})
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={isCreatingMaster}
+                      data-testid="admin-create-master-submit"
+                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50"
+                    >
+                      {isCreatingMaster ? 'Creating...' : '+ Create Master'}
+                    </button>
+                  </form>
+
+                  {/* Masters Table */}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-purple-500/20 text-slate-300 bg-[#1a1340]">
+                          <th className="py-2.5 px-3">ID</th>
+                          <th className="py-2.5 px-3">Username</th>
+                          <th className="py-2.5 px-3">Role</th>
+                          <th className="py-2.5 px-3">Parent Master 1</th>
+                          <th className="py-2.5 px-3">Status</th>
+                          <th className="py-2.5 px-3 text-center">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-purple-500/15">
+                        {filteredMasters.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-5 text-center text-slate-400">
+                              No Master accounts configured yet.
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredMasters.map((m) => (
+                            <tr key={m.id} data-testid={`admin-master-row-${m.username}`}>
+                              <td className="py-2.5 px-3 font-mono text-amber-300 font-bold">{m.id}</td>
+                              <td className="py-2.5 px-3 font-bold text-white">{m.username}</td>
+                              <td className="py-2.5 px-3 font-mono text-purple-200">{m.role}</td>
+                              <td className="py-2.5 px-3 font-mono text-slate-300">
+                                {m.parentMasterId
+                                  ? masterById.get(m.parentMasterId)?.username || m.parentMasterId
+                                  : 'OWNER ADMIN'}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    m.status === 'active'
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-rose-500/20 text-rose-300'
+                                  }`}
+                                >
+                                  {m.status}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <div className="flex items-center justify-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleResetMasterPassword(m)}
+                                    title="Reset Master Password"
+                                    className="p-1.5 rounded-lg bg-amber-500/85 hover:bg-amber-400 text-slate-950 cursor-pointer"
+                                  >
+                                    <Key className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleMasterStatus(m)}
+                                    title={m.status === 'active' ? 'Disable Master' : 'Activate Master'}
+                                    className={`p-1.5 rounded-lg cursor-pointer ${
+                                      m.status === 'active'
+                                        ? 'bg-rose-600/80 hover:bg-rose-500 text-white'
+                                        : 'bg-emerald-600/80 hover:bg-emerald-500 text-white'
+                                    }`}
+                                  >
+                                    {m.status === 'active' ? (
+                                      <Ban className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Check className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {masterRequests.filter((r) => r.status === 'pending').length > 0 && (
+                    <div className="pt-2 border-t border-purple-500/20 text-xs">
+                      <div className="font-bold text-amber-300 mb-1.5">
+                        Pending Master 2 Requests from Master 1
+                      </div>
+                      <div className="space-y-1.5">
+                        {masterRequests
+                          .filter((r) => r.status === 'pending')
+                          .map((r) => (
+                            <div
+                              key={r.id}
+                              className="flex flex-wrap items-center justify-between gap-2 bg-[#1a1340] px-3 py-2 rounded-xl border border-amber-400/25"
+                            >
+                              <span>
+                                <strong>{r.targetUsername}</strong> requested by{' '}
+                                <span className="text-amber-300">{r.requestedByUsername}</span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setNewMasterUsername(r.targetUsername);
+                                  setNewMasterRole('MASTER_2');
+                                  setNewMasterParentId(r.requestedByMasterId);
+                                  setNewMasterRequestId(r.id);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold text-[11px] cursor-pointer"
+                              >
+                                Fill Provision Form
+                              </button>
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 

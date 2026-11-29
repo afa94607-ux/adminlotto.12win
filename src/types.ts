@@ -242,6 +242,7 @@ export interface RoundSummaryReport {
 }
 
 export type AccountStatus = 'active' | 'disabled';
+export type MasterRole = 'MASTER_1' | 'MASTER_2';
 
 export interface PlayerAccount {
   id: string;           // e.g. "P0002456"
@@ -254,6 +255,35 @@ export interface PlayerAccount {
   createdAt: string;
   lastLogin: string | null;
   activeSessionsCount?: number;
+  parentMasterId?: string | null;
+  parentMasterRole?: MasterRole | null;
+  createdById?: string | null;
+  createdByRole?: string | null;
+  createdByUsername?: string | null;
+}
+
+export interface MasterAccountSummary {
+  id: string;
+  username: string;
+  displayName: string;
+  role: MasterRole;
+  parentMasterId: string | null;
+  createdById: string;
+  createdByUsername: string;
+  status: AccountStatus;
+  createdAt: string;
+  lastLogin: string | null;
+}
+
+export interface Master2RequestSummary {
+  id: string;
+  requestedByMasterId: string;
+  requestedByUsername: string;
+  targetUsername: string;
+  displayName: string;
+  note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: string;
 }
 
 export type AdminRole = 'super_admin' | 'operations_admin' | 'finance_auditor';
