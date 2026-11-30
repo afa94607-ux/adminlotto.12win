@@ -260,6 +260,67 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
   const [ownerPlayerQuery, setOwnerPlayerQuery] = useState<string>('');
   const [ownerSelectedPlayerId, setOwnerSelectedPlayerId] = useState<string>('all');
   const [ownerWinLoss, setOwnerWinLoss] = useState<OwnerLottery12Report | null>(null);
+  const [adminMasterOwnerReport, setAdminMasterOwnerReport] = useState<{
+    platformSummary: {
+      playersCount: number;
+      settledBets: number;
+      settledWagers: number;
+      actualPayouts: number;
+      ownerProfit: number;
+      ownerLoss: number;
+      ownerNetWinLoss: number;
+      pendingBets: number;
+      voidedBets: number;
+    };
+    byMaster1: Array<{
+      masterId: string;
+      username: string;
+      nickname: string;
+      direct: {
+        playersCount: number;
+        settledBets: number;
+        settledWagers: number;
+        actualPayouts: number;
+        ownerProfit: number;
+        ownerLoss: number;
+        ownerNetWinLoss: number;
+      };
+      subordinateMaster2: {
+        playersCount: number;
+        settledBets: number;
+        settledWagers: number;
+        actualPayouts: number;
+        ownerProfit: number;
+        ownerLoss: number;
+        ownerNetWinLoss: number;
+      };
+      hierarchyTotal: {
+        playersCount: number;
+        settledBets: number;
+        settledWagers: number;
+        actualPayouts: number;
+        ownerProfit: number;
+        ownerLoss: number;
+        ownerNetWinLoss: number;
+      };
+    }>;
+    byMaster2: Array<{
+      masterId: string;
+      username: string;
+      nickname: string;
+      parentMasterId: string | null;
+      parentMasterUsername: string;
+      totals: {
+        playersCount: number;
+        settledBets: number;
+        settledWagers: number;
+        actualPayouts: number;
+        ownerProfit: number;
+        ownerLoss: number;
+        ownerNetWinLoss: number;
+      };
+    }>;
+  } | null>(null);
 
   // Live Cambodia Time (Asia/Phnom_Penh) Clock for Admin Dashboard
   const formatCambodiaClock = () => {
@@ -389,18 +450,48 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
     if (!isOwner) return;
     try {
       const qs = new URLSearchParams({ period: 'all' });
-      const res = await fetch(apiUrl(`/api/admin/owner-win-loss?${qs.toString()}`), {
-        headers: buildAuthHeaders(true),
-        credentials: 'include',
-      });
+      const masterQs = new URLSearchParams();
+      if (ownerFilterMode === 'all') {
+        masterQs.set('period', 'all');
+      } else if (ownerFilterMode === 'today') {
+        masterQs.set('period', 'today');
+      } else if (ownerFilterMode === 'yesterday') {
+        masterQs.set('period', 'yesterday');
+      } else if (ownerFilterMode === '7d') {
+        masterQs.set('period', '7d');
+      } else if (ownerFilterMode === '1m') {
+        masterQs.set('period', 'this_month');
+      } else {
+        masterQs.set('period', 'custom');
+        masterQs.set('startDate', ownerSelectedDateKey);
+        masterQs.set('endDate', ownerSelectedDateKey);
+      }
+      if (ownerSelectedPlayerId && ownerSelectedPlayerId !== 'all') {
+        masterQs.set('playerId', ownerSelectedPlayerId);
+      }
+
+      const [res, masterRes] = await Promise.all([
+        fetch(apiUrl(`/api/admin/owner-win-loss?${qs.toString()}`), {
+          headers: buildAuthHeaders(true),
+          credentials: 'include',
+        }),
+        fetch(apiUrl(`/api/admin/reports/master-owner?${masterQs.toString()}`), {
+          headers: buildAuthHeaders(true),
+          credentials: 'include',
+        }),
+      ]);
       if (res.ok) {
         const data = await res.json();
         setOwnerWinLoss(data);
       }
+      if (masterRes.ok) {
+        const mData = await masterRes.json();
+        setAdminMasterOwnerReport(mData);
+      }
     } catch {
       // ignore
     }
-  }, [isOwner]);
+  }, [isOwner, ownerFilterMode, ownerSelectedDateKey, ownerSelectedPlayerId]);
 
   useEffect(() => {
     fetchExposureData();
@@ -4199,6 +4290,169 @@ export const EnterpriseAdminDashboard: React.FC<EnterpriseAdminDashboardProps> =
                           </div>
                         </div>
                       </div>
+
+                      {/* Owner Win/Loss Grouped by Master 1 & Master 2 (Non-Double-Counted) */}
+                      {adminMasterOwnerReport && (
+                        <div className="space-y-4 pt-2" data-testid="admin-master-owner-section">
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#100b29] border border-amber-400/30 px-4 py-3 text-xs">
+                            <div>
+                              <span className="font-black text-amber-300">
+                                របាយការណ៍ប្រាក់ចំណេញ/ខាតម្ចាស់ប្រព័ន្ធតាម Master 1 និង Master 2
+                              </span>
+                              <span className="block text-[11px] text-purple-200/80">
+                                Consolidated Owner Win/Loss by Master Hierarchy (Deduplicated — Platform Net P/L counts each player once)
+                              </span>
+                            </div>
+                            <div className="font-mono font-black text-sm">
+                              Platform Overall Owner Net P/L:{' '}
+                              <span
+                                data-testid="admin-platform-owner-net"
+                                className={
+                                  adminMasterOwnerReport.platformSummary.ownerNetWinLoss >= 0
+                                    ? 'text-emerald-400'
+                                    : 'text-rose-400'
+                                }
+                              >
+                                {formatSignedRiel(adminMasterOwnerReport.platformSummary.ownerNetWinLoss)}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                            {/* Master 1 Grouped Table */}
+                            <div className="rounded-xl bg-[#100b29] border border-purple-500/20 p-4">
+                              <h4 className="text-xs font-black text-amber-300 mb-2.5">
+                                Owner Win/Loss by Master 1 ({adminMasterOwnerReport.byMaster1.length})
+                              </h4>
+                              <div className="max-h-64 overflow-x-auto overflow-y-auto">
+                                <table className="w-full text-left text-xs min-w-[560px]">
+                                  <thead>
+                                    <tr className="border-b border-purple-500/20 text-slate-400">
+                                      <th className="py-2 px-2">Master 1 (Nick)</th>
+                                      <th className="py-2 px-2 text-right">Direct Net P/L</th>
+                                      <th className="py-2 px-2 text-right">Sub M2 Net P/L</th>
+                                      <th className="py-2 px-2 text-right">Hierarchy Stakes</th>
+                                      <th className="py-2 px-2 text-right">Hierarchy Net P/L</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-purple-500/10">
+                                    {adminMasterOwnerReport.byMaster1.length === 0 ? (
+                                      <tr>
+                                        <td colSpan={5} className="py-4 text-center text-slate-500">
+                                          No Master 1 accounts.
+                                        </td>
+                                      </tr>
+                                    ) : (
+                                      adminMasterOwnerReport.byMaster1.map((m1) => (
+                                        <tr
+                                          key={m1.masterId}
+                                          data-testid={`admin-m1-owner-row-${m1.username}`}
+                                          className="hover:bg-purple-900/20"
+                                        >
+                                          <td className="py-2 px-2">
+                                            <div className="font-bold text-white">{m1.username}</div>
+                                            <div className="text-[10px] text-amber-300/90">{m1.nickname}</div>
+                                          </td>
+                                          <td
+                                            className={`py-2 px-2 text-right font-mono ${
+                                              m1.direct.ownerNetWinLoss >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                            }`}
+                                          >
+                                            {formatSignedRiel(m1.direct.ownerNetWinLoss)}
+                                          </td>
+                                          <td
+                                            className={`py-2 px-2 text-right font-mono ${
+                                              m1.subordinateMaster2.ownerNetWinLoss >= 0
+                                                ? 'text-emerald-400'
+                                                : 'text-rose-400'
+                                            }`}
+                                          >
+                                            {formatSignedRiel(m1.subordinateMaster2.ownerNetWinLoss)}
+                                          </td>
+                                          <td className="py-2 px-2 text-right font-mono text-slate-200">
+                                            {m1.hierarchyTotal.settledWagers.toLocaleString()}៛
+                                          </td>
+                                          <td
+                                            className={`py-2 px-2 text-right font-mono font-bold ${
+                                              m1.hierarchyTotal.ownerNetWinLoss >= 0
+                                                ? 'text-emerald-400'
+                                                : 'text-rose-400'
+                                            }`}
+                                          >
+                                            {formatSignedRiel(m1.hierarchyTotal.ownerNetWinLoss)}
+                                          </td>
+                                        </tr>
+                                      ))
+                                    )}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+
+                            {/* Master 2 Grouped Table */}
+                            <div className="rounded-xl bg-[#100b29] border border-purple-500/20 p-4">
+                              <h4 className="text-xs font-black text-emerald-300 mb-2.5">
+                                Owner Win/Loss by Master 2 ({adminMasterOwnerReport.byMaster2.length})
+                              </h4>
+                              <div className="max-h-64 overflow-x-auto overflow-y-auto">
+                                <table className="w-full text-left text-xs min-w-[560px]">
+                                  <thead>
+                                    <tr className="border-b border-purple-500/20 text-slate-400">
+                                      <th className="py-2 px-2">Master 2 (Parent)</th>
+                                      <th className="py-2 px-2 text-center">Bets</th>
+                                      <th className="py-2 px-2 text-right">Stakes</th>
+                                      <th className="py-2 px-2 text-right">Payouts</th>
+                                      <th className="py-2 px-2 text-right">Owner Net P/L</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-purple-500/10">
+                                    {adminMasterOwnerReport.byMaster2.length === 0 ? (
+                                      <tr>
+                                        <td colSpan={5} className="py-4 text-center text-slate-500">
+                                          No Master 2 accounts.
+                                        </td>
+                                      </tr>
+                                    ) : (
+                                      adminMasterOwnerReport.byMaster2.map((m2) => (
+                                        <tr
+                                          key={m2.masterId}
+                                          data-testid={`admin-m2-owner-row-${m2.username}`}
+                                          className="hover:bg-purple-900/20"
+                                        >
+                                          <td className="py-2 px-2">
+                                            <div className="font-bold text-white">{m2.username}</div>
+                                            <div className="text-[10px] text-purple-300">
+                                              {m2.nickname} • Parent: {m2.parentMasterUsername}
+                                            </div>
+                                          </td>
+                                          <td className="py-2 px-2 text-center font-mono">
+                                            {m2.totals.settledBets}
+                                          </td>
+                                          <td className="py-2 px-2 text-right font-mono">
+                                            {m2.totals.settledWagers.toLocaleString()}៛
+                                          </td>
+                                          <td className="py-2 px-2 text-right font-mono text-amber-300">
+                                            {m2.totals.actualPayouts.toLocaleString()}៛
+                                          </td>
+                                          <td
+                                            className={`py-2 px-2 text-right font-mono font-bold ${
+                                              m2.totals.ownerNetWinLoss >= 0
+                                                ? 'text-emerald-400'
+                                                : 'text-rose-400'
+                                            }`}
+                                          >
+                                            {formatSignedRiel(m2.totals.ownerNetWinLoss)}
+                                          </td>
+                                        </tr>
+                                      ))
+                                    )}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
